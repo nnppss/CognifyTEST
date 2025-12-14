@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CognifyAI</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Abhaya+Libre:wght@400;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="{{ url_for('static', filename='landing.css') }}">
+</head>
+
+<body class="landing">
+  <!-- Page transition overlay -->
+  <div id="pageTransition" class="page-transition active" aria-hidden="true"></div>
+  <noscript><style>#pageTransition{display:none;}</style></noscript>
+
+  <!-- Background video -->
+  <video id="bgVideo" class="bg-video" autoplay muted loop playsinline webkit-playsinline preload="auto">
+    <source src="{{ url_for('static', filename='intro-bg.mp4') }}#t=0.001" type="video/mp4">
+  </video>
+  <div class="bg-overlay"></div>
+
+  <main class="landing-wrap">
+    <h1 class="brand-title">CognifyAI</h1>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="flash-stack">
+          {% for category, message in messages %}
+            <div class="flash flash-{{ category }}">{{ message }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    <!-- Intro "chatbox" -->
+    <form id="introForm" class="chatbox" method="POST" action="/">
+      <textarea
+        id="youtubeInput"
+        class="chat-input"
+        name="youtube_url"
+        placeholder="drop your video link"
+        rows="1"
+        required
+        autocapitalize="none"
+        autocomplete="off"
+        spellcheck="false"
+        inputmode="url"
+      ></textarea>
+
+      <button id="sendBtn" class="send-btn" type="submit" aria-label="Send">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 12h13"></path>
+          <path d="M12 5l7 7-7 7"></path>
+        </svg>
+      </button>
+
+      <!-- Loading spinner (no droplets) -->
+      <div class="submit-spinner" aria-hidden="true">
+        <div class="ring-spinner" aria-hidden="true"></div>
+      </div>
+    </form>
+
+    <p class="hint">Paste a YouTube lecture link and press Enter.</p>
+  </main>
+
+  <script>
+    // Fade overlay out ASAP
+    const overlay = document.getElementById('pageTransition');
+    window.addEventListener('DOMContentLoaded', () => {
+      requestAnimationFrame(() => overlay && overlay.classList.remove('active'));
+    }, { once: true });
+
+    // Background video autoplay helper (Safari)
+    const v = document.getElementById('bgVideo');
+    const attemptPlay = () => {
+      if (!v) return;
+      v.muted = true;
+      v.defaultMuted = true;
+      const p = v.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    };
+    if (v) {
+      v.addEventListener('canplay', attemptPlay);
+      document.addEventListener('click', attemptPlay, { once: true });
+      attemptPlay();
+    }
+
+    // Auto-resize textarea + Enter submits
+    const form = document.getElementById('introForm');
+    const ta = document.getElementById('youtubeInput');
+    const sendBtn = document.getElementById('sendBtn');
+
+    const autoResize = () => {
+      ta.style.height = '0px';
+      ta.style.height = Math.min(160, ta.scrollHeight) + 'px';
+    };
+
+    if (ta) {
+      ta.focus();
+      ta.addEventListener('input', autoResize);
+      autoResize();
+
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          form.requestSubmit();
+        }
+      });
+    }
+
+    // Smooth submit: collapse chatbox -> spinner + fade transition -> submit
+    let submitted = false;
+    form?.addEventListener('submit', (e) => {
+      if (submitted) return;
+      submitted = true;
+      e.preventDefault();
+
+      form.classList.add('is-loading');
+      if (ta) ta.setAttribute('readonly', 'readonly');
+      if (sendBtn) sendBtn.disabled = true;
+
+      if (overlay) overlay.classList.add('active');
+
+      // Let animation start, then submit
+      setTimeout(() => form.submit(), 240);
+    });
+  </script>
+</body>
+</html>

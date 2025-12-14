@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CognifyAI • QA</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Abhaya+Libre:wght@400;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="{{ url_for('static', filename='landing.css') }}">
+</head>
+
+<body class="landing qa">
+  <!-- Page transition overlay -->
+  <div id="pageTransition" class="page-transition active" aria-hidden="true"></div>
+  <noscript><style>#pageTransition{display:none;}</style></noscript>
+
+  <video id="bgVideo" class="bg-video" autoplay muted loop playsinline webkit-playsinline preload="auto">
+    <source src="{{ url_for('static', filename='intro-bg.mp4') }}#t=0.001" type="video/mp4">
+  </video>
+  <div class="bg-overlay"></div>
+
+  <main class="chat-shell">
+    <header class="chat-header">
+      <div class="chat-title">CognifyAI</div>
+
+      <div class="chat-meta">
+        {% if lecture_id %}
+          <span class="pill">Lecture: {{ lecture_id }}</span>
+        {% endif %}
+        {% if src_url %}
+          <a class="pill" href="{{ src_url }}" target="_blank" rel="noopener">Video ↗</a>
+        {% endif %}
+        <a class="pill" href="{{ url_for('index') }}">Change lecture</a>
+        <button class="pill" type="button" id="clearChatBtn" style="cursor:pointer;">Clear chat</button>
+      </div>
+    </header>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="flash-stack">
+          {% for category, message in messages %}
+            <div class="flash flash-{{ category }}">{{ message }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    <div id="chatScroll" class="chat-scroll">
+      <div id="chatMessages" class="chat-messages">
+        <div class="chat-empty">
+          Ask a question about this lecture. Your conversation will appear here.
+        </div>
+      </div>
+    </div>
+
+    <div class="composer-bar">
+      <form id="qaForm" class="chatbox composer" method="POST" action="/qa">
+        <input type="hidden" name="lecture_id" value="{{ lecture_id }}">
+        <input type="hidden" name="src_url" value="{{ src_url }}">
+
+        <textarea
+          id="qaInput"
+          class="chat-input"
+          name="question"
+          placeholder="Ask a question about this lecture..."
+          rows="1"
+          required
+          autocomplete="off"
+          spellcheck="false"
+        ></textarea>
+
+        <div class="qa-controls">
+          {% set tk = (top_k|default(3)|int) %}
+          <select class="qa-select" name="top_k" aria-label="Top K">
+            {% for k in range(1, 6) %}
+              <option value="{{ k }}" {% if tk == k %}selected{% endif %}>Top {{ k }}</option>
+            {% endfor %}
+          </select>
+
+          <button id="qaSendBtn" class="send-btn" type="submit" aria-label="Send">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 12h13"></path>
+              <path d="M12 5l7 7-7 7"></path>
+            </svg>
+            <span class="btn-spinner" aria-hidden="true"></span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </main>
+
+  <script>
+    // Fade overlay out ASAP
+    const overlay = document.getElementById('pageTransition');
+    window.addEventListener('DOMContentLoaded', () => {
+      requestAnimationFrame(() => overlay && overlay.classList.remove('active'));
+    }, { once: true });
+
+    // Smooth fade when navigating away via links (same origin)
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a');
+      if (!a) return;
+      if (a.target === '_blank') return;
+
+      const href = a.getAttribute('href');
+      if (!href || href.startsWith('#')) return;
+
+      const url = new URL(href, window.location.href);
+      if (url.origin !== window.location.origin) return;
+
+      e.preventDefault();
+      overlay && overlay.classList.add('active');
+      setTimeout(() => { window.location.href = url.href; }, 200);
+    });
+
+    // Background video autoplay helper (Safari)
+    const v = document.getElementById('bgVideo');
+    const attemptPlay = () => {
+      if (!v) return;
+      v.muted = true;
+      v.defaultMuted = true;
+      const p = v.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    };
+    if (v) {
+      v.addEventListener('canplay', attemptPlay);
+      document.addEventListener('click', attemptPlay, { once: true });
+      attemptPlay();
+    }
+
+    // Payload from server (used to append the latest turn after reload)
+    const payload = {
+      lectureId: {{ ((lecture_id or "")|tojson) }},
+      srcUrl: {{ ((src_url or "")|tojson) }},
+      question: {{ ((question or "")|tojson) }},
+      answer: {{ ((answer or "")|tojson) }},
+      mode: {{ ((mode or "")|tojson) }},
+      timestamp: {{ (timestamp if timestamp is not none else None)|tojson }},
+      segments: {{ ((segments or [])|tojson) }},
+    };
+
+    const chatScroll = document.getElementById('chatScroll');
+    const chatMessages = document.getElementById('chatMessages');
+    const clearBtn = document.getElementById('clearChatBtn');
+
+    const storageKey = `cognify_chat_${payload.lectureId || 'default'}`;
+
+    function loadHistory(){
+      try { return JSON.parse(localStorage.getItem(storageKey) || "[]"); }
+      catch { return []; }
+    }
+    function saveHistory(hist){
+      localStorage.setItem(storageKey, JSON.stringify(hist));
+    }
+
+    function makeJumpUrl(srcUrl, timestamp){
+      if (!srcUrl || timestamp == null) return "";
+      const t = Math.max(0, Math.floor(Number(timestamp)));
+      try{
+        const u = new URL(srcUrl);
+        u.searchParams.set("t", `${t}s`);
+        return u.toString();
+      }catch{
+        const sep = srcUrl.includes("?") ? "&" : "?";
+        return `${srcUrl}${sep}t=${t}s`;
+      }
+    }
+
+    function el(tag, className){
+      const n = document.createElement(tag);
+      if (className) n.className = className;
+      return n;
+    }
+
+    function render(hist){
+      chatMessages.innerHTML = "";
+
+      if (!hist.length){
+        const empty = el("div", "chat-empty");
+        empty.textContent = "Ask a question about this lecture. Your conversation will appear here.";
+        chatMessages.appendChild(empty);
+        return;
+      }
+
+      for (const turn of hist){
+        // USER bubble
+        const userMsg = el("div", "msg user");
+        const userBubble = el("div", "bubble user");
+        const userText = el("div", "bubble-text");
+        userText.textContent = turn.q || "";
+        userBubble.appendChild(userText);
+        userMsg.appendChild(userBubble);
+        chatMessages.appendChild(userMsg);
+
+        // ASSISTANT bubble
+        const asstMsg = el("div", "msg assistant");
+        const asstBubble = el("div", "bubble assistant");
+        const asstText = el("div", "bubble-text");
+        asstText.textContent = turn.a || "";
+        asstBubble.appendChild(asstText);
+
+        // actions
+        const actions = el("div", "msg-actions");
+        if (turn.mode){
+          const p = el("span", "action-pill");
+          p.textContent = `Mode: ${turn.mode}`;
+          actions.appendChild(p);
+        }
+        if (turn.timestamp != null){
+          const p = el("span", "action-pill");
+          p.textContent = `~ ${Number(turn.timestamp).toFixed(1)}s`;
+          actions.appendChild(p);
+        }
+        const jump = makeJumpUrl(turn.srcUrl || payload.srcUrl, turn.timestamp);
+        if (jump){
+          const a = el("a", "action-pill");
+          a.href = jump;
+          a.target = "_blank";
+          a.rel = "noopener";
+          a.textContent = "Jump ↗";
+          actions.appendChild(a);
+        }
+        if (actions.childNodes.length) asstBubble.appendChild(actions);
+
+        // sources
+        const segs = Array.isArray(turn.segments) ? turn.segments : [];
+        if (segs.length){
+          const details = el("details", "sources");
+          const summary = el("summary");
+          summary.textContent = `Sources (${segs.length})`;
+          details.appendChild(summary);
+
+          for (const s of segs){
+            const item = el("div", "source-item");
+
+            const rank = s.rank ?? s.r ?? "";
+            const start = s.start ?? s.start_time ?? 0;
+            const end = s.end ?? s.end_time ?? 0;
+            const score = s.score ?? s.hybrid_score ?? s.hybrid ?? s.cosine ?? s.similarity ?? 0;
+
+            const head = el("div", "source-head");
+            head.textContent = `#${rank || ""}  ${Number(start).toFixed(1)}–${Number(end).toFixed(1)}s   score ${Number(score).toFixed(3)}`;
+
+            const text = el("div", "source-text");
+            text.textContent = s.text ?? "";
+
+            item.appendChild(head);
+            item.appendChild(text);
+            details.appendChild(item);
+          }
+
+          asstBubble.appendChild(details);
+        }
+
+        asstMsg.appendChild(asstBubble);
+        chatMessages.appendChild(asstMsg);
+      }
+    }
+
+    let chatHistory = loadHistory();
+
+    // If server returned a new answer, append it to history
+    if (payload.question && payload.answer){
+      const turn = {
+        q: payload.question,
+        a: payload.answer,
+        mode: payload.mode || "",
+        timestamp: payload.timestamp,
+        srcUrl: payload.srcUrl || "",
+        segments: payload.segments || []
+      };
+
+      const last = chatHistory[chatHistory.length - 1];
+      if (!last || last.q !== turn.q || last.a !== turn.a){
+        chatHistory.push(turn);
+        saveHistory(chatHistory);
+      }
+    }
+
+    render(chatHistory);
+
+    // Scroll to bottom like chat apps
+    requestAnimationFrame(() => {
+      chatScroll.scrollTop = chatScroll.scrollHeight;
+    });
+
+    // Clear chat
+    clearBtn?.addEventListener('click', () => {
+      localStorage.removeItem(storageKey);
+      chatHistory = [];
+      render(chatHistory);
+      requestAnimationFrame(() => chatScroll.scrollTop = chatScroll.scrollHeight);
+    });
+
+    // Composer UX
+    const qaForm = document.getElementById('qaForm');
+    const qaInput = document.getElementById('qaInput');
+    const qaSendBtn = document.getElementById('qaSendBtn');
+
+    const autoResize = () => {
+      qaInput.style.height = '0px';
+      qaInput.style.height = Math.min(160, qaInput.scrollHeight) + 'px';
+    };
+
+    if (qaInput){
+      qaInput.addEventListener('input', autoResize);
+      autoResize();
+
+      qaInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey){
+          e.preventDefault();
+          qaForm.requestSubmit();
+        }
+      });
+    }
+
+    // Smooth submit: sending state + fade overlay, then submit
+    let sending = false;
+    qaForm?.addEventListener('submit', (e) => {
+      if (sending) return;
+      sending = true;
+      e.preventDefault();
+
+      qaForm.classList.add('is-sending');
+      qaInput?.setAttribute('readonly', 'readonly');
+      if (qaSendBtn) qaSendBtn.disabled = true;
+
+      overlay && overlay.classList.add('active');
+      setTimeout(() => qaForm.submit(), 220);
+    });
+  </script>
+</body>
+</html>
